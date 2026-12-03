@@ -1,11 +1,10 @@
-const CACHE_NAME = "rayline-field-v1";
-const SHELL_URLS = ["/login", "/jobs", "/icons/icon-192.png", "/icons/icon-512.png"];
+const CACHE_NAME = "rayline-field-v1.1";
+const SHELL_URLS = ["/icons/icon-192.png", "/icons/icon-512.png", "/rayline-logo.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_URLS).catch(() => {}))
   );
-  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
@@ -17,12 +16,19 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
+  // Network-first so Vercel updates arrive immediately without deleting the app
   event.respondWith(
     fetch(request)
       .then((response) => {

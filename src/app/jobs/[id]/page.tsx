@@ -117,9 +117,11 @@ export default function JobDetailPage() {
     };
   }, [selectedFiles]);
 
-  const appendFiles = (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
-    setSelectedFiles((prev) => [...prev, ...Array.from(fileList)]);
+  const appendFiles = (inputEl: HTMLInputElement) => {
+    const picked = inputEl.files ? Array.from(inputEl.files) : [];
+    inputEl.value = "";
+    if (picked.length === 0) return;
+    setSelectedFiles((prev) => [...prev, ...picked]);
   };
 
   const removeSelectedFile = (index: number) => {
@@ -132,10 +134,15 @@ export default function JobDetailPage() {
 
     for (let i = 0; i < files.length; i += 1) {
       const compressed = await compressFieldPhoto(files[i]);
-      const path = `${jobCode}/${category}_${Date.now()}_${i}.jpg`;
+      setFeedback(`กำลังบีบอัดและอัปโหลดรูปที่ ${i + 1}/${files.length}...`);
+      const ext = compressed.type === "image/png" ? "png" : "jpg";
+      const path = `${jobCode}/${category}_${Date.now()}_${i}.${ext}`;
       const { error } = await supabase.storage
         .from("job-photos")
-        .upload(path, compressed, { contentType: "image/jpeg", upsert: false });
+        .upload(path, compressed, {
+          contentType: compressed.type || "image/jpeg",
+          upsert: false,
+        });
 
       if (error) throw error;
 
@@ -353,8 +360,9 @@ export default function JobDetailPage() {
       setSelectedFiles([]);
       setFeedback(`อัปเดตความคืบหน้าและส่งรูป ${photoUrls.length} รูปเข้าแอพหลักเรียบร้อย`);
       await loadJob();
-    } catch {
-      setFeedback("อัปโหลดหรือบันทึกไม่สำเร็จ กรุณาตรวจสอบสัญญาณเน็ต");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "กรุณาตรวจสอบสัญญาณเน็ตหรือสิทธิ์ Storage";
+      setFeedback(`อัปโหลดไม่สำเร็จ: ${msg}`);
     } finally {
       setBusyAction(null);
     }
@@ -625,6 +633,27 @@ export default function JobDetailPage() {
               ))}
             </div>
 
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                "วางโครงเหล็กเสร็จ",
+                "ติดตั้งแผงครบแล้ว",
+                "เดินสาย AC/DC เสร็จ",
+                "ติดตั้งอินเวอร์เตอร์แล้ว",
+                "เทสระบบผ่านปกติ",
+              ].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() =>
+                    setNote((prev) => (prev.trim() ? `${prev.trim()} • ${preset}` : preset))
+                  }
+                  className="rounded-lg border border-slate-300 bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-800 active:bg-slate-200"
+                >
+                  + {preset}
+                </button>
+              ))}
+            </div>
+
             <textarea
               rows={3}
               placeholder="พิมพ์บันทึกหน้างาน เช่น วางโครงเหล็กเสร็จ / เดินสาย DC เสร็จ / ขอเบิกอะไหล่เพิ่ม..."
@@ -642,10 +671,7 @@ export default function JobDetailPage() {
                   accept="image/*"
                   capture="environment"
                   className="hidden"
-                  onChange={(e) => {
-                    appendFiles(e.target.files);
-                    e.target.value = "";
-                  }}
+                  onChange={(e) => appendFiles(e.currentTarget)}
                 />
               </label>
               <label className="flex min-h-[52px] cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-teal-500 bg-teal-50 px-3 text-sm font-bold text-teal-950 active:bg-teal-100">
@@ -656,10 +682,7 @@ export default function JobDetailPage() {
                   accept="image/*"
                   multiple
                   className="hidden"
-                  onChange={(e) => {
-                    appendFiles(e.target.files);
-                    e.target.value = "";
-                  }}
+                  onChange={(e) => appendFiles(e.currentTarget)}
                 />
               </label>
             </div>
@@ -715,6 +738,45 @@ export default function JobDetailPage() {
             <h2 className="text-lg font-extrabold text-slate-950">
               ตรวจเช็คมาตรฐานก่อนส่งมอบงาน (เฉพาะวันที่ทำเสร็จสมบูรณ์)
             </h2>
+            <div className="grid grid-cols-2 gap-2.5">
+              <input
+                type="text"
+                placeholder="แรงดัน Voc (เช่น 485 V)"
+                value={checklist.voc_value || ""}
+                onChange={(e) =>
+                  setChecklist((prev) => ({ ...prev, voc_value: e.target.value }))
+                }
+                className="min-h-[44px] rounded-xl border-2 border-slate-300 bg-slate-50 px-3 text-sm font-semibold"
+              />
+              <input
+                type="text"
+                placeholder="ค่ากราวด์ (เช่น 2.1 Ω)"
+                value={checklist.ground_ohm || ""}
+                onChange={(e) =>
+                  setChecklist((prev) => ({ ...prev, ground_ohm: e.target.value }))
+                }
+                className="min-h-[44px] rounded-xl border-2 border-slate-300 bg-slate-50 px-3 text-sm font-semibold"
+              />
+              <input
+                type="text"
+                placeholder="แรงดัน AC L-N (เช่น 230 V)"
+                value={checklist.ac_voltage || ""}
+                onChange={(e) =>
+                  setChecklist((prev) => ({ ...prev, ac_voltage: e.target.value }))
+                }
+                className="min-h-[44px] rounded-xl border-2 border-slate-300 bg-slate-50 px-3 text-sm font-semibold"
+              />
+              <input
+                type="text"
+                placeholder="Serial อินเวอร์เตอร์"
+                value={checklist.inverter_serial || ""}
+                onChange={(e) =>
+                  setChecklist((prev) => ({ ...prev, inverter_serial: e.target.value }))
+                }
+                className="min-h-[44px] rounded-xl border-2 border-slate-300 bg-slate-50 px-3 text-sm font-semibold"
+              />
+            </div>
+
             <div className="space-y-2.5">
               {(
                 [

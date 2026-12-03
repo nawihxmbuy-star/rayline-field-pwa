@@ -35,6 +35,10 @@ export interface HandoverChecklist {
   ground_checked: boolean;
   zero_export_configured: boolean;
   wifi_connected: boolean;
+  voc_value?: string;
+  ground_ohm?: string;
+  ac_voltage?: string;
+  inverter_serial?: string;
 }
 
 export interface Profile {
