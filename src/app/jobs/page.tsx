@@ -22,20 +22,20 @@ import { JOB_TYPE_LABEL, STATUS_META } from "@/lib/status-ui";
 import { APP_VERSION } from "@/components/pwa-register";
 import type { Profile, WorkOrder, WorkOrderStatus } from "@/types/work-order";
 
-const FILTER_TABS: Array<{ key: "all" | WorkOrderStatus; label: string }> = [
-  { key: "all", label: "ทั้งหมด" },
-  { key: "pending", label: "รอเข้างาน" },
-  { key: "in_progress", label: "กำลังทำ" },
-  { key: "waiting_parts", label: "รออะไหล่" },
+type FilterTab = "active" | "completed" | "cancelled" | "all";
+
+const FILTER_TABS: Array<{ key: FilterTab; label: string }> = [
+  { key: "active", label: "งานที่ต้องทำ" },
   { key: "completed", label: "ปิดงานแล้ว" },
   { key: "cancelled", label: "ยกเลิก" },
+  { key: "all", label: "ทั้งหมด" },
 ];
 
 export default function JobsPage() {
   const router = useRouter();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [jobs, setJobs] = useState<WorkOrder[]>([]);
-  const [filter, setFilter] = useState<"all" | WorkOrderStatus>("all");
+  const [filter, setFilter] = useState<FilterTab>("active");
   const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [showGuide, setShowGuide] = useState(false);
@@ -120,9 +120,20 @@ export default function JobsPage() {
   };
 
   const counts = useMemo(() => {
-    const map: Record<string, number> = { all: jobs.length };
+    const map: Record<FilterTab, number> = {
+      active: 0,
+      completed: 0,
+      cancelled: 0,
+      all: jobs.length,
+    };
     for (const j of jobs) {
-      map[j.status] = (map[j.status] || 0) + 1;
+      if (j.status === "pending" || j.status === "in_progress" || j.status === "waiting_parts") {
+        map.active += 1;
+      } else if (j.status === "completed" || j.status === "verified") {
+        map.completed += 1;
+      } else if (j.status === "cancelled") {
+        map.cancelled += 1;
+      }
     }
     return map;
   }, [jobs]);
@@ -130,7 +141,15 @@ export default function JobsPage() {
   const filteredJobs = useMemo(() => {
     const kw = searchQuery.trim().toLowerCase();
     return jobs.filter((j) => {
-      if (filter !== "all" && j.status !== filter) return false;
+      if (filter === "active") {
+        if (j.status !== "pending" && j.status !== "in_progress" && j.status !== "waiting_parts") {
+          return false;
+        }
+      } else if (filter === "completed") {
+        if (j.status !== "completed" && j.status !== "verified") return false;
+      } else if (filter === "cancelled") {
+        if (j.status !== "cancelled") return false;
+      }
       if (!kw) return true;
       const text = `${j.job_code} ${j.site_info?.customer_name || ""} ${j.site_info?.address || ""}`.toLowerCase();
       return text.includes(kw);
