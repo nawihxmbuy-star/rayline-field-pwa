@@ -1,0 +1,584 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Camera,
+  CheckCircle2,
+  Loader2,
+  MapPin,
+  Navigation,
+  Phone,
+  Send,
+} from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
+import { compressFieldPhoto } from "@/lib/image-compress";
+import { JOB_TYPE_LABEL, STATUS_META } from "@/lib/status-ui";
+import { SignaturePad } from "@/components/signature-pad";
+import type {
+  GpsPoint,
+  HandoverChecklist,
+  WorkOrder,
+  WorkOrderLog,
+  WorkOrderStatus,
+} from "@/types/work-order";
+
+const INITIAL_CHECKLIST: HandoverChecklist = {
+  voc_checked: false,
+  ground_checked: false,
+  zero_export_configured: false,
+  wifi_connected: false,
+};
+
+async function getCurrentGps(): Promise<GpsPoint | null> {
+  if (!("geolocation" in navigator)) return null;
+  return new Promise((resolve) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) =>
+        resolve({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Math.round(pos.coords.accuracy),
+        }),
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  });
+}
+
+export default function JobDetailPage() {
+  const params = useParams<{ id: string }>();
+  const router = useRouter();
+  const jobId = params.id;
+
+  const [job, setJob] = useState<WorkOrder | null>(null);
+  const [logs, setLogs] = useState<WorkOrderLog[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const [note, setNote] = useState("");
+  const [photoCategory, setPhotoCategory] = useState<"before" | "during" | "after" | "issue">("during");
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [checklist, setChecklist] = useState<HandoverChecklist>(INITIAL_CHECKLIST);
+  const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
+
+  const loadJob = useCallback(async () => {
+    setLoading(true);
+    const supabase = createClient();
+    const [{ data: jobData }, { data: logData }] = await Promise.all([
+      supabase.from("work_orders").select("*").eq("id", jobId).single(),
+      supabase
+        .from("work_order_logs")
+        .select("*")
+        .eq("work_order_id", jobId)
+        .order("created_at", { ascending: false }),
+    ]);
+
+    if (!jobData) {
+      router.replace("/jobs");
+      return;
+    }
+
+    const typedJob = jobData as WorkOrder;
+    setJob(typedJob);
+    if (typedJob.handover_checklist) {
+      setChecklist(typedJob.handover_checklist);
+    }
+    setLogs((logData as WorkOrderLog[]) || []);
+    setLoading(false);
+  }, [jobId, router]);
+
+  useEffect(() => {
+    loadJob();
+  }, [loadJob]);
+
+  const uploadPhotos = async (jobCode: string, files: File[], category: string) => {
+    const supabase = createClient();
+    const urls: string[] = [];
+
+    for (let i = 0; i < files.length; i += 1) {
+      const compressed = await compressFieldPhoto(files[i]);
+      const path = `${jobCode}/${category}_${Date.now()}_${i}.jpg`;
+      const { error } = await supabase.storage
+        .from("job-photos")
+        .upload(path, compressed, { contentType: "image/jpeg", upsert: false });
+
+      if (error) throw error;
+
+      const { data } = supabase.storage.from("job-photos").getPublicUrl(path);
+      urls.push(data.publicUrl);
+    }
+    return urls;
+  };
+
+  const handleCheckIn = async () => {
+    if (!job) return;
+    setBusyAction("checkin");
+    setFeedback(null);
+    try {
+      const gps = await getCurrentGps();
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      const now = new Date().toISOString();
+      const { error } = await supabase
+        .from("work_orders")
+        .update({
+          status: "in_progress",
+          checkin_at: now,
+          checkin_gps: gps,
+        })
+        .eq("id", job.id);
+
+      if (error) throw error;
+
+      await supabase.from("work_order_logs").insert({
+        work_order_id: job.id,
+        created_by: user?.id ?? null,
+        status_snapshot: "in_progress",
+        note: gps
+          ? `เช็คอินเข้าหน้างาน (${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)})`
+          : "เช็คอินเข้าหน้างาน (ไม่ได้รับพิกัด GPS)",
+        photo_urls: [],
+      });
+
+      setFeedback("บันทึกเช็คอินเริ่มงานเรียบร้อย");
+      await loadJob();
+    } catch {
+      setFeedback("ไม่สามารถเช็คอินได้ กรุณาลองใหม่");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSubmitUpdate = async (targetStatus: WorkOrderStatus) => {
+    if (!job) return;
+    if (!note.trim() && selectedFiles.length === 0) {
+      setFeedback("กรุณาพิมพ์ข้อความหรือแนบรูปภาพก่อนบันทึก");
+      return;
+    }
+
+    setBusyAction(targetStatus);
+    setFeedback(null);
+    try {
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      const photoUrls =
+        selectedFiles.length > 0
+          ? await uploadPhotos(job.job_code, selectedFiles, photoCategory)
+          : [];
+
+      if (targetStatus !== job.status) {
+        const { error: woErr } = await supabase
+          .from("work_orders")
+          .update({ status: targetStatus })
+          .eq("id", job.id);
+        if (woErr) throw woErr;
+      }
+
+      const { error: logErr } = await supabase.from("work_order_logs").insert({
+        work_order_id: job.id,
+        created_by: user?.id ?? null,
+        status_snapshot: targetStatus,
+        note: note.trim() || null,
+        photo_urls: photoUrls,
+      });
+
+      if (logErr) throw logErr;
+
+      setNote("");
+      setSelectedFiles([]);
+      setFeedback("อัปเดตความคืบหน้าเรียบร้อยแล้ว");
+      await loadJob();
+    } catch {
+      setFeedback("อัปโหลดหรือบันทึกไม่สำเร็จ กรุณาตรวจสอบสัญญาณเน็ต");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCompleteHandover = async () => {
+    if (!job) return;
+    const allChecked = Object.values(checklist).every(Boolean);
+    if (!allChecked) {
+      setFeedback("กรุณาติ๊ก Checklist มาตรฐานให้ครบทั้ง 4 ข้อก่อนปิดงาน");
+      return;
+    }
+    if (!signatureDataUrl) {
+      setFeedback("กรุณาให้ลูกค้าเซ็นชื่อรับมอบงานก่อนปิดจ๊อบ");
+      return;
+    }
+
+    setBusyAction("complete");
+    setFeedback(null);
+    try {
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      const gps = await getCurrentGps();
+      const blob = await (await fetch(signatureDataUrl)).blob();
+      const sigPath = `${job.job_code}/signature_${Date.now()}.png`;
+      const { error: sigErr } = await supabase.storage
+        .from("job-photos")
+        .upload(sigPath, blob, { contentType: "image/png", upsert: false });
+
+      if (sigErr) throw sigErr;
+
+      const { data: sigUrlData } = supabase.storage
+        .from("job-photos")
+        .getPublicUrl(sigPath);
+
+      const { error: woErr } = await supabase
+        .from("work_orders")
+        .update({
+          status: "completed",
+          checkout_at: new Date().toISOString(),
+          checkout_gps: gps,
+          customer_signature_url: sigUrlData.publicUrl,
+          handover_checklist: checklist,
+        })
+        .eq("id", job.id);
+
+      if (woErr) throw woErr;
+
+      await supabase.from("work_order_logs").insert({
+        work_order_id: job.id,
+        created_by: user?.id ?? null,
+        status_snapshot: "completed",
+        note: "ปิดงานและส่งมอบลูกค้าพร้อมลายเซ็นเรียบร้อย",
+        photo_urls: [sigUrlData.publicUrl],
+      });
+
+      setFeedback("ปิดงานเรียบร้อย ระบบส่งข้อมูลให้แอดมินตรวจรับแล้ว");
+      await loadJob();
+    } catch {
+      setFeedback("ปิดงานไม่สำเร็จ กรุณาลองใหม่อีกครั้ง");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  if (loading || !job) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-100">
+        <Loader2 className="h-8 w-8 animate-spin text-slate-800" />
+      </div>
+    );
+  }
+
+  const site = job.site_info || {};
+  const statusMeta = STATUS_META[job.status];
+  const mapsLink =
+    site.google_maps_url ||
+    (site.lat && site.lng
+      ? `https://www.google.com/maps/search/?api=1&query=${site.lat},${site.lng}`
+      : null);
+
+  return (
+    <div className="min-h-screen bg-slate-100 pb-14">
+      <header className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-4 py-3 text-white">
+        <div className="mx-auto flex max-w-2xl items-center gap-3">
+          <Link
+            href="/jobs"
+            className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-700 bg-slate-800"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </Link>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold text-amber-400">
+              {JOB_TYPE_LABEL[job.job_type]}
+            </p>
+            <h1 className="truncate text-xl font-extrabold">{job.job_code}</h1>
+          </div>
+          <span
+            className={`rounded-lg border px-2.5 py-1 text-xs font-extrabold ${statusMeta.badgeClass}`}
+          >
+            {statusMeta.label}
+          </span>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-2xl space-y-4 px-4 pt-4">
+        {feedback && (
+          <div className="rounded-xl border-2 border-slate-900 bg-amber-100 p-3.5 text-sm font-extrabold text-slate-950">
+            {feedback}
+          </div>
+        )}
+
+        {/* Site & Equipment Specs */}
+        <section className="rounded-2xl border-2 border-slate-300 bg-white p-4 space-y-3">
+          <h2 className="text-lg font-extrabold text-slate-950">
+            ข้อมูลหน้างานและสเปคอุปกรณ์
+          </h2>
+          {site.customer_name && (
+            <p className="text-base font-bold text-slate-900">
+              ลูกค้า: {site.customer_name}
+            </p>
+          )}
+          {site.address && (
+            <p className="flex items-start gap-2 text-sm font-medium text-slate-700">
+              <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+              <span>{site.address}</span>
+            </p>
+          )}
+
+          <div className="grid grid-cols-2 gap-2.5 pt-1">
+            {site.customer_phone && (
+              <a
+                href={`tel:${site.customer_phone}`}
+                className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 border-slate-300 bg-slate-50 px-3 text-sm font-extrabold text-slate-900 active:bg-slate-200"
+              >
+                <Phone className="h-4 w-4" />
+                โทรหาลูกค้า
+              </a>
+            )}
+            {mapsLink && (
+              <a
+                href={mapsLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 border-blue-600 bg-blue-50 px-3 text-sm font-extrabold text-blue-900 active:bg-blue-100"
+              >
+                <Navigation className="h-4 w-4" />
+                เปิดแผนที่
+              </a>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm space-y-1">
+            <p className="font-extrabold text-slate-900">รายการสเปคเบิกติดตั้ง</p>
+            <p>
+              แผงโซลาร์:{" "}
+              <span className="font-bold">
+                {site.panel_spec || "-"} {site.panel_count ? `(${site.panel_count} แผง)` : ""}
+              </span>
+            </p>
+            <p>
+              อินเวอร์เตอร์:{" "}
+              <span className="font-bold">{site.inverter_model || "-"}</span>
+            </p>
+            <p>
+              เบรกเกอร์ / สายไฟ:{" "}
+              <span className="font-bold">{site.breaker_and_cable || "-"}</span>
+            </p>
+            {site.notes && (
+              <p className="pt-1 text-slate-700">หมายเหตุ: {site.notes}</p>
+            )}
+          </div>
+        </section>
+
+        {/* GPS Check-in */}
+        {job.status === "pending" && (
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={handleCheckIn}
+            className="flex min-h-[58px] w-full items-center justify-center gap-2 rounded-2xl bg-amber-500 px-5 text-lg font-extrabold text-slate-950 shadow-md active:bg-amber-600 disabled:opacity-60"
+          >
+            {busyAction === "checkin" ? (
+              <Loader2 className="h-5 w-5 animate-spin" />
+            ) : (
+              <MapPin className="h-6 w-6" />
+            )}
+            เริ่มงาน (Check-in พิกัด GPS)
+          </button>
+        )}
+
+        {/* Progress & Photo Upload */}
+        {job.status !== "completed" && job.status !== "verified" && (
+          <section className="rounded-2xl border-2 border-slate-300 bg-white p-4 space-y-4">
+            <h2 className="text-lg font-extrabold text-slate-950">
+              อัปเดตความคืบหน้า / ถ่ายรูปหน้างาน
+            </h2>
+
+            <div className="grid grid-cols-4 gap-2">
+              {(
+                [
+                  { id: "before", label: "ก่อนทำ" },
+                  { id: "during", label: "ระหว่างทำ" },
+                  { id: "after", label: "หลังทำ" },
+                  { id: "issue", label: "แจ้งปัญหา" },
+                ] as const
+              ).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setPhotoCategory(cat.id)}
+                  className={`min-h-[42px] rounded-xl border-2 text-xs font-extrabold ${
+                    photoCategory === cat.id
+                      ? "border-slate-950 bg-slate-900 text-white"
+                      : "border-slate-300 bg-slate-50 text-slate-800"
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            <textarea
+              rows={3}
+              placeholder="พิมพ์บันทึกหน้างาน เช่น วางโครงเหล็กเสร็จ / เดินสาย DC เสร็จ / ขอเบิกอะไหล่เพิ่ม..."
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className="w-full rounded-xl border-2 border-slate-300 bg-slate-50 p-3 text-base font-medium text-slate-950 focus:border-amber-500 focus:bg-white focus:outline-none"
+            />
+
+            <label className="flex min-h-[52px] cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-400 bg-slate-50 px-4 text-base font-bold text-slate-900 active:bg-slate-100">
+              <Camera className="h-5 w-5" />
+              <span>
+                {selectedFiles.length > 0
+                  ? `เลือกแล้ว ${selectedFiles.length} รูป (บีบอัดอัตโนมัติ)`
+                  : "ถ่ายรูป / เลือกรูปหน้างาน"}
+              </span>
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                capture="environment"
+                className="hidden"
+                onChange={(e) =>
+                  setSelectedFiles(Array.from(e.target.files || []))
+                }
+              />
+            </label>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => handleSubmitUpdate("in_progress")}
+                className="flex min-h-[52px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-base font-extrabold text-white active:bg-slate-800 disabled:opacity-60"
+              >
+                <Send className="h-4 w-4" />
+                ส่งอัปเดตความคืบหน้า
+              </button>
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => handleSubmitUpdate("waiting_parts")}
+                className="flex min-h-[52px] items-center justify-center gap-2 rounded-xl border-2 border-red-600 bg-red-50 px-4 text-base font-extrabold text-red-900 active:bg-red-100 disabled:opacity-60"
+              >
+                <AlertTriangle className="h-4 w-4" />
+                แจ้งปัญหา / รออะไหล่
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* Handover Checklist & Signature */}
+        {(job.status === "in_progress" || job.status === "waiting_parts") && (
+          <section className="rounded-2xl border-2 border-emerald-500 bg-white p-4 space-y-4">
+            <h2 className="text-lg font-extrabold text-slate-950">
+              ตรวจเช็คมาตรฐานก่อนส่งมอบงาน
+            </h2>
+            <div className="space-y-2.5">
+              {(
+                [
+                  { key: "voc_checked", label: "ตรวจวัดแรงดันเปิดวงจร (Voc) ครบทุกสตริง" },
+                  { key: "ground_checked", label: "ตรวจสอบระบบกราวด์และจุดต่อสายดิน" },
+                  { key: "zero_export_configured", label: "ตั้งค่ากันย้อน (Zero Export / CT) เรียบร้อย" },
+                  { key: "wifi_connected", label: "เชื่อมต่อ Wi-Fi / แอพมอนิเตอร์ให้ลูกค้าแล้ว" },
+                ] as const
+              ).map((item) => (
+                <label
+                  key={item.key}
+                  className="flex min-h-[48px] cursor-pointer items-center gap-3 rounded-xl border-2 border-slate-200 bg-slate-50 px-3.5 py-2"
+                >
+                  <input
+                    type="checkbox"
+                    checked={checklist[item.key]}
+                    onChange={(e) =>
+                      setChecklist((prev) => ({
+                        ...prev,
+                        [item.key]: e.target.checked,
+                      }))
+                    }
+                    className="h-6 w-6 accent-emerald-600"
+                  />
+                  <span className="text-sm font-bold text-slate-900">
+                    {item.label}
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            <SignaturePad onChange={setSignatureDataUrl} />
+
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={handleCompleteHandover}
+              className="flex min-h-[58px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 text-lg font-extrabold text-white shadow-md active:bg-emerald-700 disabled:opacity-60"
+            >
+              {busyAction === "complete" ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="h-6 w-6" />
+              )}
+              ยืนยันปิดงาน (Handover)
+            </button>
+          </section>
+        )}
+
+        {/* Timeline Logs */}
+        <section className="rounded-2xl border-2 border-slate-300 bg-white p-4 space-y-3">
+          <h2 className="text-lg font-extrabold text-slate-950">
+            ไทม์ไลน์การปฏิบัติงาน
+          </h2>
+          {logs.length === 0 ? (
+            <p className="text-sm font-medium text-slate-600">
+              ยังไม่มีประวัติการอัปเดต
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {logs.map((log) => (
+                <div
+                  key={log.id}
+                  className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between text-xs font-bold text-slate-600">
+                    <span>{STATUS_META[log.status_snapshot]?.label || log.status_snapshot}</span>
+                    <span>{new Date(log.created_at).toLocaleString("th-TH")}</span>
+                  </div>
+                  {log.note && (
+                    <p className="text-sm font-semibold text-slate-900">{log.note}</p>
+                  )}
+                  {log.photo_urls && log.photo_urls.length > 0 && (
+                    <div className="grid grid-cols-3 gap-2 pt-1">
+                      {log.photo_urls.map((url, idx) => (
+                        <a
+                          key={idx}
+                          href={url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="block overflow-hidden rounded-lg border border-slate-300 bg-white"
+                        >
+                          <img
+                            src={url}
+                            alt={`หน้างาน ${idx + 1}`}
+                            className="h-24 w-full object-cover"
+                          />
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}
