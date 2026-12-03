@@ -7,7 +7,8 @@ export type WorkOrderStatus =
   | "in_progress"
   | "waiting_parts"
   | "completed"
-  | "verified";
+  | "verified"
+  | "cancelled";
 
 export interface GpsPoint {
   lat: number;

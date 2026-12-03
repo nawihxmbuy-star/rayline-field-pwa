@@ -24,6 +24,7 @@ const FILTER_TABS: Array<{ key: "all" | WorkOrderStatus; label: string }> = [
   { key: "in_progress", label: "กำลังทำ" },
   { key: "waiting_parts", label: "รออะไหล่" },
   { key: "completed", label: "ปิดงานแล้ว" },
+  { key: "cancelled", label: "ยกเลิก" },
 ];
 
 export default function JobsPage() {

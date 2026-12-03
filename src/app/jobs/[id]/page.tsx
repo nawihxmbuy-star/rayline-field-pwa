@@ -6,9 +6,12 @@ import { useParams, useRouter } from "next/navigation";
 import {
   AlertTriangle,
   ArrowLeft,
+  Ban,
   CalendarClock,
   Camera,
   CheckCircle2,
+  Edit3,
+  Images,
   Loader2,
   LogIn,
   LogOut,
@@ -16,6 +19,7 @@ import {
   Navigation,
   Phone,
   Send,
+  X,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { compressFieldPhoto } from "@/lib/image-compress";
@@ -24,6 +28,7 @@ import { SignaturePad } from "@/components/signature-pad";
 import type {
   GpsPoint,
   HandoverChecklist,
+  SiteInfo,
   WorkOrder,
   WorkOrderLog,
   WorkOrderStatus,
@@ -66,8 +71,12 @@ export default function JobDetailPage() {
   const [note, setNote] = useState("");
   const [photoCategory, setPhotoCategory] = useState<"before" | "during" | "after" | "issue">("during");
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
   const [checklist, setChecklist] = useState<HandoverChecklist>(INITIAL_CHECKLIST);
   const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
+
+  const [showEditSite, setShowEditSite] = useState(false);
+  const [editSite, setEditSite] = useState<SiteInfo>({});
 
   const loadJob = useCallback(async () => {
     setLoading(true);
@@ -88,6 +97,7 @@ export default function JobDetailPage() {
 
     const typedJob = jobData as WorkOrder;
     setJob(typedJob);
+    setEditSite({ ...(typedJob.site_info || {}) });
     if (typedJob.handover_checklist) {
       setChecklist(typedJob.handover_checklist);
     }
@@ -98,6 +108,23 @@ export default function JobDetailPage() {
   useEffect(() => {
     loadJob();
   }, [loadJob]);
+
+  useEffect(() => {
+    const urls = selectedFiles.map((f) => URL.createObjectURL(f));
+    setPreviewUrls(urls);
+    return () => {
+      urls.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [selectedFiles]);
+
+  const appendFiles = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setSelectedFiles((prev) => [...prev, ...Array.from(fileList)]);
+  };
+
+  const removeSelectedFile = (index: number) => {
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
+  };
 
   const uploadPhotos = async (jobCode: string, files: File[], category: string) => {
     const supabase = createClient();
@@ -116,6 +143,40 @@ export default function JobDetailPage() {
       urls.push(data.publicUrl);
     }
     return urls;
+  };
+
+  const handleSaveSiteEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!job) return;
+    setBusyAction("edit_site");
+    try {
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      const { error } = await supabase
+        .from("work_orders")
+        .update({ site_info: editSite })
+        .eq("id", job.id);
+      if (error) throw error;
+
+      await supabase.from("work_order_logs").insert({
+        work_order_id: job.id,
+        created_by: user?.id ?? null,
+        status_snapshot: job.status,
+        note: "ช่างแก้ไขข้อมูลหน้างาน/สเปคติดตั้งจริง",
+        photo_urls: [],
+      });
+
+      setShowEditSite(false);
+      setFeedback("บันทึกการแก้ไขข้อมูลหน้างานเรียบร้อย");
+      await loadJob();
+    } catch {
+      setFeedback("แก้ไขข้อมูลไม่สำเร็จ กรุณาลองใหม่");
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleCheckIn = async (isDailyReturn = false) => {
@@ -203,6 +264,42 @@ export default function JobDetailPage() {
     }
   };
 
+  const handleCancelJob = async () => {
+    if (!job) return;
+    const reason = window.prompt("ระบุเหตุผลขอยกเลิก / เลื่อนหน้างาน (เช่น ฝนตก, ลูกค้าขอเลื่อน):");
+    if (!reason || !reason.trim()) return;
+
+    setBusyAction("cancel");
+    setFeedback(null);
+    try {
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      const { error } = await supabase
+        .from("work_orders")
+        .update({ status: "cancelled" })
+        .eq("id", job.id);
+      if (error) throw error;
+
+      await supabase.from("work_order_logs").insert({
+        work_order_id: job.id,
+        created_by: user?.id ?? null,
+        status_snapshot: "cancelled",
+        note: `ช่างแจ้งยกเลิก/เลื่อนงาน: ${reason.trim()}`,
+        photo_urls: [],
+      });
+
+      setFeedback("บันทึกยกเลิกงานเรียบร้อยแล้ว");
+      await loadJob();
+    } catch {
+      setFeedback("ยกเลิกงานไม่สำเร็จ กรุณาตรวจสอบสิทธิ์ฐานข้อมูล");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleSubmitUpdate = async (targetStatus: WorkOrderStatus) => {
     if (!job) return;
     if (!note.trim() && selectedFiles.length === 0) {
@@ -254,7 +351,7 @@ export default function JobDetailPage() {
 
       setNote("");
       setSelectedFiles([]);
-      setFeedback("อัปเดตความคืบหน้าและส่งรูปเข้าแอพหลักเรียบร้อยแล้ว");
+      setFeedback(`อัปเดตความคืบหน้าและส่งรูป ${photoUrls.length} รูปเข้าแอพหลักเรียบร้อย`);
       await loadJob();
     } catch {
       setFeedback("อัปโหลดหรือบันทึกไม่สำเร็จ กรุณาตรวจสอบสัญญาณเน็ต");
@@ -342,6 +439,8 @@ export default function JobDetailPage() {
       ? `https://www.google.com/maps/search/?api=1&query=${site.lat},${site.lng}`
       : null);
 
+  const isClosed = job.status === "completed" || job.status === "verified" || job.status === "cancelled";
+
   return (
     <div className="min-h-screen bg-slate-100 pb-14">
       <header className="sticky top-0 z-20 border-b-2 border-slate-800 bg-[#0f2942] px-4 py-3 text-white">
@@ -375,9 +474,22 @@ export default function JobDetailPage() {
 
         {/* Site & Equipment Specs */}
         <section className="rounded-2xl border-2 border-slate-300 bg-white p-4 space-y-3">
-          <h2 className="text-lg font-extrabold text-slate-950">
-            ข้อมูลหน้างานและสเปคอุปกรณ์
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-lg font-extrabold text-slate-950">
+              ข้อมูลหน้างานและสเปคอุปกรณ์
+            </h2>
+            {!isClosed && (
+              <button
+                type="button"
+                onClick={() => setShowEditSite(true)}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border-2 border-slate-300 bg-slate-50 px-3 text-xs font-extrabold text-slate-900 active:bg-slate-200"
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+                แก้ไขข้อมูล
+              </button>
+            )}
+          </div>
+
           {site.customer_name && (
             <p className="text-base font-bold text-slate-900">
               ลูกค้า: {site.customer_name}
@@ -482,11 +594,11 @@ export default function JobDetailPage() {
           </section>
         )}
 
-        {/* Progress & Photo Upload */}
-        {job.status !== "completed" && job.status !== "verified" && (
+        {/* Progress & Multi-Photo Upload */}
+        {!isClosed && (
           <section className="rounded-2xl border-2 border-slate-300 bg-white p-4 space-y-4">
             <h2 className="text-lg font-extrabold text-slate-950">
-              อัปเดตความคืบหน้า / ถ่ายรูปหน้างาน
+              อัปเดตความคืบหน้า / แนบรูปหลายรูปพร้อมกัน
             </h2>
 
             <div className="grid grid-cols-4 gap-2">
@@ -521,24 +633,58 @@ export default function JobDetailPage() {
               className="w-full rounded-xl border-2 border-slate-300 bg-slate-50 p-3 text-base font-medium text-slate-950 focus:border-teal-600 focus:bg-white focus:outline-none"
             />
 
-            <label className="flex min-h-[52px] cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-400 bg-slate-50 px-4 text-base font-bold text-slate-900 active:bg-slate-100">
-              <Camera className="h-5 w-5" />
-              <span>
-                {selectedFiles.length > 0
-                  ? `เลือกแล้ว ${selectedFiles.length} รูป (บีบอัดอัตโนมัติ)`
-                  : "ถ่ายรูป / เลือกรูปหน้างาน"}
-              </span>
-              <input
-                type="file"
-                accept="image/*"
-                multiple
-                capture="environment"
-                className="hidden"
-                onChange={(e) =>
-                  setSelectedFiles(Array.from(e.target.files || []))
-                }
-              />
-            </label>
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="flex min-h-[52px] cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-400 bg-slate-50 px-3 text-sm font-bold text-slate-900 active:bg-slate-100">
+                <Camera className="h-5 w-5 shrink-0" />
+                <span>ถ่ายรูปเพิ่ม</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    appendFiles(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+              <label className="flex min-h-[52px] cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-teal-500 bg-teal-50 px-3 text-sm font-bold text-teal-950 active:bg-teal-100">
+                <Images className="h-5 w-5 shrink-0" />
+                <span>เลือกหลายรูป</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    appendFiles(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
+
+            {previewUrls.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-extrabold text-teal-800">
+                  เตรียมอัปโหลด {previewUrls.length} รูป (บีบอัดอัตโนมัติ):
+                </p>
+                <div className="grid grid-cols-4 gap-2">
+                  {previewUrls.map((url, idx) => (
+                    <div key={idx} className="relative overflow-hidden rounded-lg border-2 border-slate-300">
+                      <img src={url} alt={`ตัวอย่าง ${idx + 1}`} className="h-20 w-full object-cover" />
+                      <button
+                        type="button"
+                        onClick={() => removeSelectedFile(idx)}
+                        className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-red-600 text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <button
@@ -548,7 +694,7 @@ export default function JobDetailPage() {
                 className="flex min-h-[52px] items-center justify-center gap-2 rounded-xl bg-[#0f2942] px-4 text-base font-extrabold text-white active:bg-slate-800 disabled:opacity-60"
               >
                 <Send className="h-4 w-4" />
-                ส่งอัปเดตความคืบหน้า
+                ส่งอัปเดต ({selectedFiles.length} รูป)
               </button>
               <button
                 type="button"
@@ -618,6 +764,19 @@ export default function JobDetailPage() {
           </section>
         )}
 
+        {/* Cancel Job Button */}
+        {!isClosed && (
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={handleCancelJob}
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border-2 border-slate-400 bg-white px-4 text-sm font-extrabold text-slate-700 active:bg-slate-100 disabled:opacity-60"
+          >
+            <Ban className="h-4 w-4 text-red-600" />
+            ขอยกเลิก / เลื่อนหน้างานนี้
+          </button>
+        )}
+
         {/* Timeline Logs */}
         <section className="rounded-2xl border-2 border-slate-300 bg-white p-4 space-y-3">
           <h2 className="text-lg font-extrabold text-slate-950">
@@ -666,6 +825,66 @@ export default function JobDetailPage() {
           )}
         </section>
       </main>
+
+      {/* Edit Site Modal for Technician */}
+      {showEditSite && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
+          onClick={() => setShowEditSite(false)}
+        >
+          <form
+            onSubmit={handleSaveSiteEdit}
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border-2 border-slate-300 bg-white p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-extrabold text-slate-950">แก้ไขข้อมูลหน้างาน</h3>
+              <button
+                type="button"
+                onClick={() => setShowEditSite(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <input
+              type="text"
+              placeholder="เบอร์โทรลูกค้า"
+              value={editSite.customer_phone || ""}
+              onChange={(e) => setEditSite((p) => ({ ...p, customer_phone: e.target.value }))}
+              className="min-h-[46px] w-full rounded-xl border-2 border-slate-300 px-3 text-sm font-semibold"
+            />
+            <input
+              type="text"
+              placeholder="ที่อยู่หน้างาน"
+              value={editSite.address || ""}
+              onChange={(e) => setEditSite((p) => ({ ...p, address: e.target.value }))}
+              className="min-h-[46px] w-full rounded-xl border-2 border-slate-300 px-3 text-sm font-semibold"
+            />
+            <input
+              type="text"
+              placeholder="รุ่นอินเวอร์เตอร์ / สเปคหน้างานจริง"
+              value={editSite.inverter_model || ""}
+              onChange={(e) => setEditSite((p) => ({ ...p, inverter_model: e.target.value }))}
+              className="min-h-[46px] w-full rounded-xl border-2 border-slate-300 px-3 text-sm font-semibold"
+            />
+            <textarea
+              rows={3}
+              placeholder="หมายเหตุหน้างานเพิ่มเติม"
+              value={editSite.notes || ""}
+              onChange={(e) => setEditSite((p) => ({ ...p, notes: e.target.value }))}
+              className="w-full rounded-xl border-2 border-slate-300 p-3 text-sm font-semibold"
+            />
+            <button
+              type="submit"
+              disabled={busyAction !== null}
+              className="min-h-[48px] w-full rounded-xl bg-[#0f2942] font-extrabold text-white"
+            >
+              บันทึกการแก้ไข
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

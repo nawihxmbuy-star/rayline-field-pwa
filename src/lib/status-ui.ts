@@ -24,6 +24,10 @@ export const STATUS_META: Record<
     label: "แอดมินตรวจรับแล้ว",
     badgeClass: "bg-teal-100 text-teal-950 border-teal-500",
   },
+  cancelled: {
+    label: "ยกเลิก / เลื่อนนัด",
+    badgeClass: "bg-slate-200 text-slate-700 border-slate-400",
+  },
 };
 
 export const JOB_TYPE_LABEL: Record<JobType, string> = {
