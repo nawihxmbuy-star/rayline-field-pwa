@@ -6,9 +6,12 @@ import { useParams, useRouter } from "next/navigation";
 import {
   AlertTriangle,
   ArrowLeft,
+  CalendarClock,
   Camera,
   CheckCircle2,
   Loader2,
+  LogIn,
+  LogOut,
   MapPin,
   Navigation,
   Phone,
@@ -115,7 +118,7 @@ export default function JobDetailPage() {
     return urls;
   };
 
-  const handleCheckIn = async () => {
+  const handleCheckIn = async (isDailyReturn = false) => {
     if (!job) return;
     setBusyAction("checkin");
     setFeedback(null);
@@ -127,31 +130,74 @@ export default function JobDetailPage() {
       } = await supabase.auth.getUser();
 
       const now = new Date().toISOString();
-      const { error } = await supabase
-        .from("work_orders")
-        .update({
-          status: "in_progress",
-          checkin_at: now,
-          checkin_gps: gps,
-        })
-        .eq("id", job.id);
+      if (!isDailyReturn) {
+        const { error } = await supabase
+          .from("work_orders")
+          .update({
+            status: "in_progress",
+            checkin_at: now,
+            checkin_gps: gps,
+          })
+          .eq("id", job.id);
+        if (error) throw error;
+      }
 
-      if (error) throw error;
-
+      const gpsText = gps ? `(${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)})` : "(ไม่ได้รับพิกัด GPS)";
       await supabase.from("work_order_logs").insert({
         work_order_id: job.id,
         created_by: user?.id ?? null,
         status_snapshot: "in_progress",
-        note: gps
-          ? `เช็คอินเข้าหน้างาน (${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)})`
-          : "เช็คอินเข้าหน้างาน (ไม่ได้รับพิกัด GPS)",
+        note: isDailyReturn
+          ? `เช็คอินเข้าหน้างานประจำวัน ${gpsText}`
+          : `เช็คอินเริ่มงานวันแรก ${gpsText}`,
         photo_urls: [],
       });
 
-      setFeedback("บันทึกเช็คอินเริ่มงานเรียบร้อย");
+      setFeedback(isDailyReturn ? "บันทึกเช็คอินเข้าหน้างานวันนี้เรียบร้อย" : "บันทึกเช็คอินเริ่มงานเรียบร้อย");
       await loadJob();
     } catch {
       setFeedback("ไม่สามารถเช็คอินได้ กรุณาลองใหม่");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleEndOfDay = async () => {
+    if (!job) return;
+    setBusyAction("eod");
+    setFeedback(null);
+    try {
+      const gps = await getCurrentGps();
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      const photoUrls =
+        selectedFiles.length > 0
+          ? await uploadPhotos(job.job_code, selectedFiles, photoCategory)
+          : [];
+
+      const gpsText = gps ? `(${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)})` : "";
+      const summary = note.trim()
+        ? `พักงานประจำวัน (ทำต่อวันถัดไป): ${note.trim()} ${gpsText}`.trim()
+        : `พักงานประจำวัน (งานยังไม่เสร็จ ทำต่อวันถัดไป) ${gpsText}`.trim();
+
+      const { error } = await supabase.from("work_order_logs").insert({
+        work_order_id: job.id,
+        created_by: user?.id ?? null,
+        status_snapshot: job.status,
+        note: summary,
+        photo_urls: photoUrls,
+      });
+      if (error) throw error;
+
+      setNote("");
+      setSelectedFiles([]);
+      setFeedback("บันทึกสรุปงานประจำวันแล้ว พรุ่งนี้เข้ามาเช็คอินทำต่อได้ทันที");
+      await loadJob();
+    } catch {
+      setFeedback("บันทึกพักงานประจำวันไม่สำเร็จ กรุณาลองใหม่");
     } finally {
       setBusyAction(null);
     }
@@ -185,11 +231,22 @@ export default function JobDetailPage() {
         if (woErr) throw woErr;
       }
 
+      const categoryLabel: Record<typeof photoCategory, string> = {
+        before: "ก่อนทำ",
+        during: "ระหว่างทำ",
+        after: "หลังทำ",
+        issue: "แจ้งปัญหา",
+      };
+
+      const noteText = note.trim()
+        ? `[${categoryLabel[photoCategory]}] ${note.trim()}`
+        : `[${categoryLabel[photoCategory]}] อัปโหลดรูปหน้างาน ${photoUrls.length} รูป`;
+
       const { error: logErr } = await supabase.from("work_order_logs").insert({
         work_order_id: job.id,
         created_by: user?.id ?? null,
         status_snapshot: targetStatus,
-        note: note.trim() || null,
+        note: noteText,
         photo_urls: photoUrls,
       });
 
@@ -197,7 +254,7 @@ export default function JobDetailPage() {
 
       setNote("");
       setSelectedFiles([]);
-      setFeedback("อัปเดตความคืบหน้าเรียบร้อยแล้ว");
+      setFeedback("อัปเดตความคืบหน้าและส่งรูปเข้าแอพหลักเรียบร้อยแล้ว");
       await loadJob();
     } catch {
       setFeedback("อัปโหลดหรือบันทึกไม่สำเร็จ กรุณาตรวจสอบสัญญาณเน็ต");
@@ -287,7 +344,7 @@ export default function JobDetailPage() {
 
   return (
     <div className="min-h-screen bg-slate-100 pb-14">
-      <header className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-4 py-3 text-white">
+      <header className="sticky top-0 z-20 border-b-2 border-slate-800 bg-[#0f2942] px-4 py-3 text-white">
         <div className="mx-auto flex max-w-2xl items-center gap-3">
           <Link
             href="/jobs"
@@ -296,7 +353,7 @@ export default function JobDetailPage() {
             <ArrowLeft className="h-5 w-5" />
           </Link>
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-bold text-amber-400">
+            <p className="text-xs font-bold text-teal-300">
               {JOB_TYPE_LABEL[job.job_type]}
             </p>
             <h1 className="truncate text-xl font-extrabold">{job.job_code}</h1>
@@ -311,7 +368,7 @@ export default function JobDetailPage() {
 
       <main className="mx-auto max-w-2xl space-y-4 px-4 pt-4">
         {feedback && (
-          <div className="rounded-xl border-2 border-slate-900 bg-amber-100 p-3.5 text-sm font-extrabold text-slate-950">
+          <div className="rounded-xl border-2 border-[#0f2942] bg-teal-50 p-3.5 text-sm font-extrabold text-[#0f2942]">
             {feedback}
           </div>
         )}
@@ -378,13 +435,13 @@ export default function JobDetailPage() {
           </div>
         </section>
 
-        {/* GPS Check-in */}
+        {/* GPS Check-in (First day) */}
         {job.status === "pending" && (
           <button
             type="button"
             disabled={busyAction !== null}
-            onClick={handleCheckIn}
-            className="flex min-h-[58px] w-full items-center justify-center gap-2 rounded-2xl bg-amber-500 px-5 text-lg font-extrabold text-slate-950 shadow-md active:bg-amber-600 disabled:opacity-60"
+            onClick={() => handleCheckIn(false)}
+            className="flex min-h-[58px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 text-lg font-extrabold text-white shadow-md active:bg-emerald-700 disabled:opacity-60"
           >
             {busyAction === "checkin" ? (
               <Loader2 className="h-5 w-5 animate-spin" />
@@ -393,6 +450,36 @@ export default function JobDetailPage() {
             )}
             เริ่มงาน (Check-in พิกัด GPS)
           </button>
+        )}
+
+        {/* Multi-day Daily Check-in */}
+        {(job.status === "in_progress" || job.status === "waiting_parts") && (
+          <section className="rounded-2xl border-2 border-teal-500/40 bg-white p-4 space-y-2.5">
+            <div className="flex items-center gap-2 text-sm font-extrabold text-[#0f2942]">
+              <CalendarClock className="h-4 w-4 text-teal-700" />
+              <span>งานต่อเนื่องหลายวัน (Multi-Day Attendance)</span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => handleCheckIn(true)}
+                className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 border-teal-600 bg-teal-50 px-3 text-sm font-extrabold text-teal-900 active:bg-teal-100 disabled:opacity-60"
+              >
+                <LogIn className="h-4 w-4" />
+                เช็คอินเข้าหน้างานวันนี้
+              </button>
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={handleEndOfDay}
+                className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 border-slate-400 bg-slate-100 px-3 text-sm font-extrabold text-slate-900 active:bg-slate-200 disabled:opacity-60"
+              >
+                <LogOut className="h-4 w-4" />
+                พักงานวันนี้ (ทำต่อพรุ่งนี้)
+              </button>
+            </div>
+          </section>
         )}
 
         {/* Progress & Photo Upload */}
@@ -417,7 +504,7 @@ export default function JobDetailPage() {
                   onClick={() => setPhotoCategory(cat.id)}
                   className={`min-h-[42px] rounded-xl border-2 text-xs font-extrabold ${
                     photoCategory === cat.id
-                      ? "border-slate-950 bg-slate-900 text-white"
+                      ? "border-slate-950 bg-[#0f2942] text-white"
                       : "border-slate-300 bg-slate-50 text-slate-800"
                   }`}
                 >
@@ -431,7 +518,7 @@ export default function JobDetailPage() {
               placeholder="พิมพ์บันทึกหน้างาน เช่น วางโครงเหล็กเสร็จ / เดินสาย DC เสร็จ / ขอเบิกอะไหล่เพิ่ม..."
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              className="w-full rounded-xl border-2 border-slate-300 bg-slate-50 p-3 text-base font-medium text-slate-950 focus:border-amber-500 focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border-2 border-slate-300 bg-slate-50 p-3 text-base font-medium text-slate-950 focus:border-teal-600 focus:bg-white focus:outline-none"
             />
 
             <label className="flex min-h-[52px] cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-400 bg-slate-50 px-4 text-base font-bold text-slate-900 active:bg-slate-100">
@@ -458,7 +545,7 @@ export default function JobDetailPage() {
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => handleSubmitUpdate("in_progress")}
-                className="flex min-h-[52px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-base font-extrabold text-white active:bg-slate-800 disabled:opacity-60"
+                className="flex min-h-[52px] items-center justify-center gap-2 rounded-xl bg-[#0f2942] px-4 text-base font-extrabold text-white active:bg-slate-800 disabled:opacity-60"
               >
                 <Send className="h-4 w-4" />
                 ส่งอัปเดตความคืบหน้า
@@ -480,7 +567,7 @@ export default function JobDetailPage() {
         {(job.status === "in_progress" || job.status === "waiting_parts") && (
           <section className="rounded-2xl border-2 border-emerald-500 bg-white p-4 space-y-4">
             <h2 className="text-lg font-extrabold text-slate-950">
-              ตรวจเช็คมาตรฐานก่อนส่งมอบงาน
+              ตรวจเช็คมาตรฐานก่อนส่งมอบงาน (เฉพาะวันที่ทำเสร็จสมบูรณ์)
             </h2>
             <div className="space-y-2.5">
               {(
@@ -534,7 +621,7 @@ export default function JobDetailPage() {
         {/* Timeline Logs */}
         <section className="rounded-2xl border-2 border-slate-300 bg-white p-4 space-y-3">
           <h2 className="text-lg font-extrabold text-slate-950">
-            ไทม์ไลน์การปฏิบัติงาน
+            ไทม์ไลน์และรูปถ่ายหน้างาน ({logs.length})
           </h2>
           {logs.length === 0 ? (
             <p className="text-sm font-medium text-slate-600">

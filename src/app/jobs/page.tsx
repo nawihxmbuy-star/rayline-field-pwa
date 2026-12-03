@@ -100,10 +100,10 @@ export default function JobsPage() {
 
   return (
     <div className="min-h-screen bg-slate-100 pb-10">
-      <header className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-4 py-3.5 text-white">
+      <header className="sticky top-0 z-20 border-b-2 border-slate-800 bg-[#0f2942] px-4 py-3.5 text-white">
         <div className="mx-auto flex max-w-2xl items-center justify-between gap-2">
           <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-amber-400">
+            <p className="text-xs font-bold uppercase tracking-wider text-teal-300">
               {profile?.employee_code || "TECHNICIAN"}
             </p>
             <h1 className="text-xl font-extrabold">
@@ -191,7 +191,7 @@ export default function JobsPage() {
                 <Link
                   key={job.id}
                   href={`/jobs/${job.id}`}
-                  className="block rounded-2xl border-2 border-slate-300 bg-white p-4 shadow-sm active:border-amber-500"
+                  className="block rounded-2xl border-2 border-slate-300 bg-white p-4 shadow-sm active:border-teal-600"
                 >
                   <div className="mb-2.5 flex items-start justify-between gap-2">
                     <div>
@@ -230,7 +230,7 @@ export default function JobsPage() {
                     )}
                   </div>
 
-                  <div className="mt-3 flex items-center justify-between border-t border-slate-200 pt-2.5 text-sm font-bold text-amber-700">
+                  <div className="mt-3 flex items-center justify-between border-t border-slate-200 pt-2.5 text-sm font-bold text-teal-700">
                     <span>
                       {site.inverter_model
                         ? `อินเวอร์เตอร์: ${site.inverter_model}`
