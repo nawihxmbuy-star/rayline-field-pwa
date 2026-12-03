@@ -1,4 +1,4 @@
-const CACHE_NAME = "rayline-field-v1.1";
+const CACHE_NAME = "rayline-field-v1.2";
 const SHELL_URLS = ["/icons/icon-192.png", "/icons/icon-512.png", "/rayline-logo.png"];
 
 self.addEventListener("install", (event) => {

@@ -66,6 +66,7 @@ export default function JobDetailPage() {
   const [logs, setLogs] = useState<WorkOrderLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number; stage: string } | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [note, setNote] = useState("");
@@ -130,13 +131,21 @@ export default function JobDetailPage() {
 
   const uploadPhotos = async (jobCode: string, files: File[], category: string) => {
     const supabase = createClient();
-    const urls: string[] = [];
+    const urls: string[] = new Array(files.length);
+    let completed = 0;
+    setUploadProgress({ done: 0, total: files.length, stage: "กำลังเตรียมและย่อขนาดรูป..." });
 
-    for (let i = 0; i < files.length; i += 1) {
-      const compressed = await compressFieldPhoto(files[i]);
-      setFeedback(`กำลังบีบอัดและอัปโหลดรูปที่ ${i + 1}/${files.length}...`);
+    const processOne = async (index: number) => {
+      // Yield 1 frame so mobile UI renders smooth progress without freezing
+      await new Promise((r) => setTimeout(r, 25));
+      const compressed = await compressFieldPhoto(files[index]);
+      setUploadProgress({
+        done: completed,
+        total: files.length,
+        stage: `กำลังอัปโหลดรูปที่ ${Math.min(completed + 1, files.length)}/${files.length}...`,
+      });
       const ext = compressed.type === "image/png" ? "png" : "jpg";
-      const path = `${jobCode}/${category}_${Date.now()}_${i}.${ext}`;
+      const path = `${jobCode}/${category}_${Date.now()}_${index}.${ext}`;
       const { error } = await supabase.storage
         .from("job-photos")
         .upload(path, compressed, {
@@ -145,10 +154,24 @@ export default function JobDetailPage() {
         });
 
       if (error) throw error;
-
       const { data } = supabase.storage.from("job-photos").getPublicUrl(path);
-      urls.push(data.publicUrl);
+      urls[index] = data.publicUrl;
+      completed += 1;
+      setUploadProgress({
+        done: completed,
+        total: files.length,
+        stage: `อัปโหลดแล้ว ${completed}/${files.length} รูป`,
+      });
+    };
+
+    // Upload in batches of 2 concurrent files for speed without choking 4G/5G
+    for (let i = 0; i < files.length; i += 2) {
+      const batch = [processOne(i)];
+      if (i + 1 < files.length) batch.push(processOne(i + 1));
+      await Promise.all(batch);
     }
+
+    setUploadProgress({ done: files.length, total: files.length, stage: "กำลังบันทึกข้อมูลลงระบบ..." });
     return urls;
   };
 
@@ -183,6 +206,7 @@ export default function JobDetailPage() {
       setFeedback("แก้ไขข้อมูลไม่สำเร็จ กรุณาลองใหม่");
     } finally {
       setBusyAction(null);
+      setUploadProgress(null);
     }
   };
 
@@ -227,6 +251,7 @@ export default function JobDetailPage() {
       setFeedback("ไม่สามารถเช็คอินได้ กรุณาลองใหม่");
     } finally {
       setBusyAction(null);
+      setUploadProgress(null);
     }
   };
 
@@ -268,6 +293,7 @@ export default function JobDetailPage() {
       setFeedback("บันทึกพักงานประจำวันไม่สำเร็จ กรุณาลองใหม่");
     } finally {
       setBusyAction(null);
+      setUploadProgress(null);
     }
   };
 
@@ -304,6 +330,7 @@ export default function JobDetailPage() {
       setFeedback("ยกเลิกงานไม่สำเร็จ กรุณาตรวจสอบสิทธิ์ฐานข้อมูล");
     } finally {
       setBusyAction(null);
+      setUploadProgress(null);
     }
   };
 
@@ -365,6 +392,7 @@ export default function JobDetailPage() {
       setFeedback(`อัปโหลดไม่สำเร็จ: ${msg}`);
     } finally {
       setBusyAction(null);
+      setUploadProgress(null);
     }
   };
 
@@ -428,6 +456,7 @@ export default function JobDetailPage() {
       setFeedback("ปิดงานไม่สำเร็จ กรุณาลองใหม่อีกครั้ง");
     } finally {
       setBusyAction(null);
+      setUploadProgress(null);
     }
   };
 
@@ -945,6 +974,33 @@ export default function JobDetailPage() {
               บันทึกการแก้ไข
             </button>
           </form>
+        </div>
+      )}
+
+      {/* Upload Progress Overlay */}
+      {uploadProgress && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-5">
+          <div className="w-full max-w-sm rounded-2xl border-2 border-teal-500 bg-white p-5 text-center shadow-2xl space-y-3">
+            <Loader2 className="mx-auto h-10 w-10 animate-spin text-teal-600" />
+            <h3 className="text-lg font-extrabold text-[#0f2942]">
+              {uploadProgress.stage}
+            </h3>
+            <div className="h-3.5 w-full overflow-hidden rounded-full bg-slate-200">
+              <div
+                className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+                style={{
+                  width: `${Math.max(
+                    8,
+                    Math.round((uploadProgress.done / Math.max(1, uploadProgress.total)) * 100)
+                  )}%`,
+                }}
+              />
+            </div>
+            <p className="text-xs font-bold text-slate-600">
+              {uploadProgress.done} / {uploadProgress.total} รูป (
+              {Math.round((uploadProgress.done / Math.max(1, uploadProgress.total)) * 100)}%) • กรุณาอย่าปิดแอพ
+            </p>
+          </div>
         </div>
       )}
     </div>

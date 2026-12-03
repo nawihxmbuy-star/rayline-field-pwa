@@ -1,12 +1,12 @@
 import imageCompression from "browser-image-compression";
 
-async function compressWithCanvas(file: File): Promise<File> {
+async function compressFastWithCanvas(file: File): Promise<File> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const objectUrl = URL.createObjectURL(file);
     img.onload = () => {
       try {
-        const maxDim = 1600;
+        const maxDim = 1440;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           if (width > height) {
@@ -38,7 +38,7 @@ async function compressWithCanvas(file: File): Promise<File> {
             resolve(new File([blob], safeName, { type: "image/jpeg" }));
           },
           "image/jpeg",
-          0.82
+          0.78
         );
       } catch (e) {
         URL.revokeObjectURL(objectUrl);
@@ -54,19 +54,21 @@ async function compressWithCanvas(file: File): Promise<File> {
 }
 
 export async function compressFieldPhoto(file: File): Promise<File> {
+  // Fast single-pass Canvas resize first (~0.2-0.4s/photo)
   try {
-    return await imageCompression(file, {
+    const fast = await compressFastWithCanvas(file);
+    if (fast.size <= 550 * 1024) {
+      return fast;
+    }
+    return await imageCompression(fast, {
       maxSizeMB: 0.4,
-      maxWidthOrHeight: 1600,
+      maxWidthOrHeight: 1440,
       useWebWorker: false,
+      maxIteration: 4,
       fileType: "image/jpeg",
-      initialQuality: 0.82,
+      initialQuality: 0.76,
     });
   } catch {
-    try {
-      return await compressWithCanvas(file);
-    } catch {
-      return file;
-    }
+    return file;
   }
 }
